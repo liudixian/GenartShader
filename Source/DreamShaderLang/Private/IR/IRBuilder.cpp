@@ -1248,43 +1248,9 @@ namespace UE::DreamShader::IR::Private
 
 	bool FIRBuilder::IsStaticCondition(FIRValue Value) const
 	{
-		if (!Graph || !Graph->Nodes.IsValidIndex(Value.Node))
-		{
-			return false;
-		}
-
-		const FIRNode& Node = Graph->Nodes[Value.Node];
-		switch (Node.Op)
-		{
-		case EIROp::Parameter:
-		{
-			const FIRProperty* Static = Node.FindProperty(Prop::IsStatic);
-			return Static != nullptr && Static->Value.B;
-		}
-		case EIROp::FunctionInput:
-		{
-			// `@static`: a StaticBool pin is as static as a static bool parameter.
-			const FIRProperty* InputType = Node.FindProperty(Prop::InputType);
-			return InputType != nullptr && InputType->Value.S.Equals(TEXT("StaticBool"), ESearchCase::CaseSensitive);
-		}
-		case EIROp::LogicalNot:
-		case EIROp::LogicalAnd:
-		case EIROp::LogicalOr:
-			if (Node.Operands.IsEmpty())
-			{
-				return false;
-			}
-			for (const FIRValue& Operand : Node.Operands)
-			{
-				if (!IsStaticCondition(Operand))
-				{
-					return false;
-				}
-			}
-			return true;
-		default:
-			return false;
-		}
+		// One answer for the builder and the decompiler (IsStaticBoolValue): a `/// @static` uniform, a StaticBool pin,
+		// logic over those, and a StaticSwitch between two of them.
+		return Graph != nullptr && IsStaticBoolValue(*Graph, Value, Catalog);
 	}
 
 	bool FIRBuilder::IsCompileTimeConstant(FIRValue Value) const
@@ -1503,11 +1469,16 @@ namespace UE::DreamShader::IR::Private
 		{
 			return TrueValue;
 		}
-		// Select, Compare and StaticSwitch are typed by width just below, so over two whole materials they
-		// would come out float1: a graph that validates and means nothing. MergeValues names the variable
-		// before it ever gets here; this is the backstop for any other way in.
+		// Two whole materials: the engine's StaticSwitch hands on either MaterialAttributes wire, so a static condition
+		// picks between them as one node. Nothing switches a material at run time -- Select, Compare and an If are
+		// typed by width and would come out float1, a graph that validates and means nothing -- so a dynamic choice is
+		// refused. MergeValues names the variable before it ever gets here; this is the backstop for any other way in.
 		if (TypeOfValue(TrueValue).IsMaterial() || TypeOfValue(FalseValue).IsMaterial())
 		{
+			if (bStaticCondition && TypeOfValue(TrueValue).IsMaterial() && TypeOfValue(FalseValue).IsMaterial())
+			{
+				return MakeCoreOp(EIROp::StaticSwitch, { Condition, TrueValue, FalseValue }, FIRType::Material(), Span);
+			}
 			ReportWholeMaterialMerge(FString(), Span);
 			return TrueValue;
 		}
@@ -1589,7 +1560,10 @@ namespace UE::DreamShader::IR::Private
 
 		if (bStaticCondition && Condition.IsValid())
 		{
-			return RememberChoice(MakeCoreOp(EIROp::StaticSwitch, { Condition, TrueValue, FalseValue }, Result, Span));
+			// Between two bools the switch is a bool, and between two static ones it is static in turn: the engine's
+			// StaticSwitch hands on whichever branch it picks, and that is how a graph says `a || b` over static bools.
+			const FIRType SwitchType = (TrueType.IsBool() && FalseType.IsBool()) ? FIRType::Bool(Width) : Result;
+			return RememberChoice(MakeCoreOp(EIROp::StaticSwitch, { Condition, TrueValue, FalseValue }, SwitchType, Span));
 		}
 
 		// A scalar comparison as the condition becomes the engine If directly: Compare's five

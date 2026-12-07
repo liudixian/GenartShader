@@ -1,6 +1,6 @@
 # DreamShader ChangeLog
 
-## Unreleased
+## 2.3.0 - 2026-12-03
 
 ### Added
 
@@ -89,6 +89,42 @@
   current, so its next compile rebuilds it once and the path leaves the asset; until then it is still read to find
   the source. Nothing else rebuilds: the stamp of a source inside the project is spelled as before, and the
   generator version did not move. See [Caching](Docs/generation/caching.md#where-the-metadata-lives).
+
+- **Rebuilding a material function no longer makes what calls it read as hand-edited.** A material function that
+  called another one, through a `VirtualFunction` for one, read as `Diverged` once the function it called had been
+  rebuilt, and its next compile was refused (`DSH8207`, carrying `DSH8115`); a material or function that called one
+  did so as soon as that function gained an input, wherever it went, or an output ahead of the ones in use. The digest
+  named a call's inputs as the Material Editor shows them, `Name (Type)`, and the type is there only while the call
+  node still points at the called function's input nodes, which a rebuild replaces; it also listed every input of the
+  call, connected or not, and counted inputs and outputs by position. It now records what
+  the caller owns: the function it calls, its connected inputs by pin name, and the output each reader takes by
+  name. Wiring a call differently by hand still reads as `Diverged`. The digest format moves to `DSD6`, so every
+  generated asset reads as `Unstamped` once and is restamped by its next rebuild. See
+  [Divergence](Docs/generation/divergence.md#what-counts-as-a-hand-edit).
+
+- **A generated function keeps reading the right output of a function it calls when that function gains one.** When
+  a called function got an output ahead of the one in use, refreshing the call — which a material does when it
+  recompiles — left what read the call at the same position, so it read the new output instead. Unreal moves those
+  readers only for a node that knows the function it is in, and the generator did not tell a function's nodes, as
+  the Material Editor does. A function generated before this keeps its old nodes until it is rebuilt.
+
+- **A StaticSwitch between static bools decompiles and rebuilds as a static switch.** A graph has no static `||`, so
+  `UseA || UseB` is a StaticSwitch on `UseA` between a StaticBool `true` and a StaticSwitch on `UseB`, and a third
+  StaticSwitch can switch on the result — Ultra Dynamic Sky's `Surface_Weather_Effects` does exactly this. A switch
+  between two bools was typed as a number, so the outer switch's condition was not static: the decompile was
+  `DSH4319` and a rebuild made an If. The builder and the decompiler now ask one question for what is a static bool
+  — a `/// @static` uniform, a StaticBool pin, logic over those, a StaticSwitch between two of them and a reflected
+  node whose output is a StaticBool — and a switch between two bools is a bool.
+
+- **A static condition chooses between two whole materials.** Assigning a different whole `MaterialAttributes` set
+  in the two arms of an `if` was `DSH4375` whatever the condition. Under a static condition the two sets are now one
+  StaticSwitch between them, which the engine's StaticSwitch hands on; a run-time choice between two materials is
+  still `DSH4375`. See [`if` / `else`](Docs/graph/if.md).
+
+- **`&&`, `||` and `!` over static bools compile.** Over numbers they are a Multiply, a Max and `1 - x`; over static
+  bools the engine refuses all three (`Failed to cast float input to static bool type`) and a StaticSwitch reading
+  one cannot switch. They are now StaticSwitch nodes between StaticBools, and the decompiler reads them back as the
+  operators.
 
 - **A pass that reads a member `View` does not have is told so.** `View.WorldCameraOrigin` in a pass's HLSL failed
   the pre-check with `undeclared identifier 'View'` and the note that a binding name may clash, which read as the
